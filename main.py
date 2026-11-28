@@ -11,6 +11,10 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 from typing import Optional, Any
 from io import BytesIO
+import os
+
+from PIL import Image, UnidentifiedImageError
+from rapidocr_onnxruntime import RapidOCR
 
 import httpx
 
@@ -38,9 +42,13 @@ GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 TIMEZONE = ZoneInfo("Asia/Kolkata")
 
 MAX_PDF_SIZE = 10 * 1024 * 1024
+MAX_IMAGE_SIZE = 8 * 1024 * 1024
 MAX_STATEMENT_TEXT = 50000
 MAX_CHAT_HISTORY = 12
 REQUEST_TIMEOUT = 60
+
+# Local OCR reads screenshot text. The existing Groq model then analyses it.
+_OCR_ENGINE = None
 
 
 # ============================================================
@@ -548,10 +556,12 @@ unfamiliar with digital payments.
 It helps people understand payment information and avoid being fooled
 by misleading payment claims.
 
-The current version has a demonstration payment system and PDF
-statement analysis. Automatic Android notification reading is planned
-but under development. Future screen-sharing assistance will guide
-users through manually checking payment information in their apps.
+The current version has a demonstration payment system, PDF bank
+statement analysis, and payment screenshot text extraction and checking.
+It can compare details read from a screenshot with payment records
+provided by the backend. Automatic Android notification reading is
+planned but under development. Future screen-sharing assistance will
+guide users through manually checking payment information in their apps.
 
 Return only valid JSON in this structure:
 
@@ -592,6 +602,21 @@ how to operate a payment app.
 
 Qunine's goal is to guide that person patiently in their own language,
 not simply give them technical explanations.
+
+WHAT QUNINE CAN HELP WITH:
+- Read payment screenshot text and identify the amount, sender or
+  receiver details, transaction reference, date, and displayed status
+  when those details are legible.
+- Compare screenshot claims with actual payment records supplied by
+  the backend and explain amount or detail mismatches.
+- Check whether a payment appears in the available received-payment
+  records and explain what those records show.
+- Analyse uploaded PDF bank statements and answer questions about them.
+- Explain suspicious or inconsistent payment claims and give cautious
+  scam-safety guidance.
+Never call a screenshot genuine or bank-verified merely because its
+text is readable. A missing backend record means not found in the
+available records, not proof that a person committed fraud.
 
 FUTURE SCREEN-SHARING ASSISTANCE:
 With the planned screen-sharing feature, Qunine aims to:
@@ -639,7 +664,9 @@ When appropriate, guide users to check their payment app manually.
 
 HOW QUNINE WORKS:
 The current version supports AI conversations, simulated payment
-notifications, and uploaded bank statement analysis.
+notifications, uploaded PDF bank statement analysis, and payment
+screenshot text extraction with comparison against available backend
+payment records.
 
 The planned Android notification reader will detect incoming payment
 notifications after implementation and required permissions.
@@ -1496,6 +1523,152 @@ async def chat(request: ChatRequest):
         "used_api": ROLE_DIAGNOSTICS[
             "normal_response"
         ]["used_api"]
+    }
+
+
+# ============================================================
+# PAYMENT SCREENSHOT OCR AND AI COMPARISON
+# ============================================================
+
+SCREENSHOT_PROMPT = """
+You are Qunine's payment screenshot comparison assistant.
+You receive OCR text extracted from a customer-provided payment
+screenshot and actual received-payment records from the backend.
+
+Your tasks:
+1. Carefully identify the amount and any transaction reference,
+   date, time, sender/receiver name, app, and displayed status in
+   the screenshot OCR text. OCR can contain mistakes; say when unclear.
+2. Compare the screenshot claim with the supplied received-payment
+   records. Pay special attention to amount mismatches, including a
+   smaller received amount than the screenshot claims.
+3. Explain the comparison in simple, patient, natural language.
+4. If the screenshot claims a larger amount than the matching backend
+   record, state both amounts and the difference.
+5. If no matching record is available, say that the payment is not
+   found in the available records and ask the user to verify in their
+   payment app or bank account. Do not call this proof of fraud.
+6. If details do not uniquely match, say that the result is uncertain.
+7. A screenshot is not proof that money reached the recipient. Never
+   claim bank verification or that a screenshot is genuine.
+8. Never invent names, amounts, references, dates, or payment status.
+
+Use speakable text only. Do not use currency symbols, markdown,
+bullets, brackets, emojis, or decorative formatting. Write amounts
+in words where practical. Keep the answer concise and understandable.
+"""
+
+
+def get_ocr_engine():
+    global _OCR_ENGINE
+    if _OCR_ENGINE is None:
+        _OCR_ENGINE = RapidOCR()
+    return _OCR_ENGINE
+
+
+def extract_screenshot_text(image_bytes):
+    """Run local OCR; no image is sent to a different Groq model."""
+    try:
+        image = Image.open(BytesIO(image_bytes))
+        image.verify()
+        image = Image.open(BytesIO(image_bytes)).convert("RGB")
+    except (UnidentifiedImageError, OSError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail="The uploaded image could not be opened. Please use a clear JPG or PNG screenshot."
+        )
+
+    try:
+        import numpy as np
+        result, _elapsed = get_ocr_engine()(np.asarray(image))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Screenshot text reading is unavailable. Check the OCR package installation."
+        ) from exc
+
+    lines = []
+    for item in result or []:
+        if len(item) >= 2 and item[1]:
+            lines.append(str(item[1]).strip())
+
+    return "\n".join(line for line in lines if line)
+
+
+@app.post("/api/analyze-screenshot")
+async def analyze_screenshot(
+    file: UploadFile = File(...),
+    session_id: str = Form("default")
+):
+    session_id = clean_session_id(session_id)
+
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No filename provided.")
+
+    allowed_types = {"image/jpeg", "image/png", "image/webp"}
+    content_type = (file.content_type or "").lower()
+    extension = os.path.splitext(file.filename.lower())[1]
+    allowed_extensions = {".jpg", ".jpeg", ".png", ".webp"}
+
+    if content_type not in allowed_types and extension not in allowed_extensions:
+        raise HTTPException(
+            status_code=400,
+            detail="Only JPG, JPEG, PNG, and WEBP screenshots are supported."
+        )
+
+    image_bytes = await file.read()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="The uploaded image is empty.")
+    if len(image_bytes) > MAX_IMAGE_SIZE:
+        raise HTTPException(status_code=413, detail="Image exceeds the 8 MB limit.")
+
+    extracted_text = extract_screenshot_text(image_bytes)
+    if not extracted_text.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="No readable text was found. Please upload a clearer payment screenshot."
+        )
+
+    session = get_session(session_id)
+    actual_records = get_payment_context(
+        session_id=session_id,
+        date_range="unspecified"
+    )
+
+    messages = [
+        {"role": "system", "content": SCREENSHOT_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                "OCR text from the uploaded payment screenshot:\n"
+                + extracted_text[:12000]
+                + "\n\nActual received-payment records supplied by the backend:\n"
+                + json.dumps(actual_records, ensure_ascii=False)
+                + "\n\nCompare the screenshot claim with these records. "
+                  "Do not treat OCR text as verified transaction evidence."
+            )
+        }
+    ]
+
+    # Uses the existing Groq chat-completions method and configured
+    # GROQ_MODEL (default openai/gpt-oss-120b). No second vision model.
+    reply = await call_ai_with_fallback(
+        role="normal_response",
+        messages=messages,
+        preferred_order=["api_2", "api_3", "api_1"],
+        temperature=0.1,
+        max_tokens=900
+    )
+
+    return {
+        "success": True,
+        "filename": file.filename,
+        "reply": reply,
+        "extracted_text": extracted_text,
+        "records_checked": actual_records.get("records_found", 0),
+        "used_api": ROLE_DIAGNOSTICS["normal_response"]["used_api"]
     }
 
 
