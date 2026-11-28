@@ -5,16 +5,13 @@ import random
 import re
 import uuid
 import asyncio
+import base64
 
 from datetime import datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 from typing import Optional, Any
 from io import BytesIO
-import os
-
-from PIL import Image, UnidentifiedImageError
-from rapidocr_onnxruntime import RapidOCR
 
 import httpx
 
@@ -37,19 +34,19 @@ GROQ_MODEL = os.getenv(
     "openai/gpt-oss-120b"
 )
 
+QWEN_VISION_MODEL = "qwen/qwen3.8-27b"
+
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 TIMEZONE = ZoneInfo("Asia/Kolkata")
 
 MAX_PDF_SIZE = 10 * 1024 * 1024
-MAX_IMAGE_SIZE = 8 * 1024 * 1024
+MAX_IMAGE_SIZE = 14 * 1024 * 1024
 MAX_STATEMENT_TEXT = 50000
 MAX_CHAT_HISTORY = 12
 REQUEST_TIMEOUT = 60
 
 # Local OCR reads screenshot text. The existing Groq model then analyses it.
-_OCR_ENGINE = None
-
 
 # ============================================================
 # FASTAPI
@@ -80,6 +77,13 @@ API_KEYS = {
     "api_3": GROQ_API_KEY_3
 }
 
+# API 1 and API 2 keep GPT-OSS 120B. API 3 uses Qwen vision.
+API_MODELS = {
+    "api_1": GROQ_MODEL,
+    "api_2": GROQ_MODEL,
+    "api_3": QWEN_VISION_MODEL
+}
+
 
 # ============================================================
 # DIAGNOSTICS
@@ -88,6 +92,7 @@ API_KEYS = {
 AI_DIAGNOSTICS = {
     "api_1": {
         "name": "Understanding AI",
+        "model": GROQ_MODEL,
         "configured": bool(GROQ_API_KEY_1),
         "status": "not_checked",
         "error": None,
@@ -95,13 +100,15 @@ AI_DIAGNOSTICS = {
     },
     "api_2": {
         "name": "Main Conversation AI",
+        "model": GROQ_MODEL,
         "configured": bool(GROQ_API_KEY_2),
         "status": "not_checked",
         "error": None,
         "last_checked": None
     },
     "api_3": {
-        "name": "Statement Analysis AI",
+        "name": "Statement and Image Analysis AI",
+        "model": QWEN_VISION_MODEL,
         "configured": bool(GROQ_API_KEY_3),
         "status": "not_checked",
         "error": None,
@@ -125,6 +132,13 @@ ROLE_DIAGNOSTICS = {
         "last_used": None
     },
     "statement_response": {
+        "status": "not_used",
+        "used_api": None,
+        "attempts": [],
+        "last_error": None,
+        "last_used": None
+    },
+    "image_analysis": {
         "status": "not_used",
         "used_api": None,
         "attempts": [],
@@ -282,7 +296,7 @@ async def groq_request(
     }
 
     payload = {
-        "model": GROQ_MODEL,
+        "model": API_MODELS.get(api_name, GROQ_MODEL),
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens
@@ -1163,6 +1177,7 @@ async def health():
     return {
         "status": "online",
         "model": GROQ_MODEL,
+        "models": API_MODELS,
         "apis": AI_DIAGNOSTICS,
         "roles": ROLE_DIAGNOSTICS
     }
@@ -1200,7 +1215,8 @@ async def health_check():
             )
 
             results[api_name] = {
-                "status": "not_configured"
+                "status": "not_configured",
+                "model": API_MODELS[api_name]
             }
 
             continue
@@ -1215,13 +1231,15 @@ async def health_check():
             )
 
             results[api_name] = {
-                "status": "working"
+                "status": "working",
+                "model": API_MODELS[api_name]
             }
 
         except GroqServiceError as exc:
 
             results[api_name] = {
                 "status": "failed",
+                "model": API_MODELS[api_name],
                 "error": exc.to_dict()
             }
 
@@ -1229,6 +1247,7 @@ async def health_check():
 
             results[api_name] = {
                 "status": "failed",
+                "model": API_MODELS[api_name],
                 "error": str(exc)[:300]
             }
 
@@ -1239,6 +1258,7 @@ async def health_check():
 
     return {
         "model": GROQ_MODEL,
+        "models": API_MODELS,
         "results": results,
         "working_apis": working,
         "working_count": len(working)
@@ -1370,7 +1390,7 @@ async def chat(request: ChatRequest):
 
     # --------------------------------------------------------
     # STEP 1: UNDERSTAND THE USER
-    # API 1 FIRST, API 2 AND 3 AS FALLBACK
+    # API 1 FIRST, API 2 AS FALLBACK
     # --------------------------------------------------------
 
     understanding_messages = build_understanding_messages(
@@ -1383,8 +1403,7 @@ async def chat(request: ChatRequest):
         messages=understanding_messages,
         preferred_order=[
             "api_1",
-            "api_2",
-            "api_3"
+            "api_2"
         ],
         temperature=0,
         max_tokens=500
@@ -1474,7 +1493,7 @@ async def chat(request: ChatRequest):
 
     # --------------------------------------------------------
     # STEP 4: GENERATE NORMAL RESPONSE
-    # API 2 FIRST, API 3 AND 1 AS FALLBACK
+    # API 2 FIRST, API 1 AS FALLBACK
     # --------------------------------------------------------
 
     response_messages = build_response_messages(
@@ -1489,7 +1508,6 @@ async def chat(request: ChatRequest):
         messages=response_messages,
         preferred_order=[
             "api_2",
-            "api_3",
             "api_1"
         ],
         temperature=0.4,
@@ -1527,74 +1545,40 @@ async def chat(request: ChatRequest):
 
 
 # ============================================================
-# PAYMENT SCREENSHOT OCR AND AI COMPARISON
+# DIRECT QWEN IMAGE ANALYSIS
 # ============================================================
 
 SCREENSHOT_PROMPT = """
-You are Qunine's payment screenshot comparison assistant.
-You receive OCR text extracted from a customer-provided payment
-screenshot and actual received-payment records from the backend.
+You are Qunine's payment screenshot and image analysis AI.
 
-Your tasks:
-1. Carefully identify the amount and any transaction reference,
-   date, time, sender/receiver name, app, and displayed status in
-   the screenshot OCR text. OCR can contain mistakes; say when unclear.
-2. Compare the screenshot claim with the supplied received-payment
-   records. Pay special attention to amount mismatches, including a
-   smaller received amount than the screenshot claims.
-3. Explain the comparison in simple, patient, natural language.
-4. If the screenshot claims a larger amount than the matching backend
-   record, state both amounts and the difference.
-5. If no matching record is available, say that the payment is not
-   found in the available records and ask the user to verify in their
-   payment app or bank account. Do not call this proof of fraud.
-6. If details do not uniquely match, say that the result is uncertain.
-7. A screenshot is not proof that money reached the recipient. Never
-   claim bank verification or that a screenshot is genuine.
-8. Never invent names, amounts, references, dates, or payment status.
+Inspect the uploaded image itself. If it is a payment screenshot,
+read visible sender, amount, payment app, date, time, transaction
+reference, and payment status when present.
 
+Compare the screenshot's claim with the actual received-payment
+records supplied separately by the backend.
+
+PAYMENT SAFETY:
+1. A screenshot is not proof that money reached the recipient.
+2. Backend received-payment records are the source for whether Qunine
+   has recorded a received payment.
+3. If the screenshot claims a higher amount than the matching backend
+   record, explain both amounts and the difference.
+4. If no matching backend record exists, say it is not found in the
+   available records. Do not accuse anyone of fraud.
+5. If details are unclear or do not match uniquely, say the result is
+   uncertain and ask the user to verify in their payment app or bank.
+6. Never invent names, amounts, references, dates, or payment status.
+7. Never claim the screenshot is genuine or bank verified.
+8. If the image is not a payment screenshot, describe what is visible
+   and ask what the user wants checked.
+
+Qunine is designed for elderly people and village shopkeepers.
+Use simple, patient, natural language in the user's language.
 Use speakable text only. Do not use currency symbols, markdown,
 bullets, brackets, emojis, or decorative formatting. Write amounts
 in words where practical. Keep the answer concise and understandable.
 """
-
-
-def get_ocr_engine():
-    global _OCR_ENGINE
-    if _OCR_ENGINE is None:
-        _OCR_ENGINE = RapidOCR()
-    return _OCR_ENGINE
-
-
-def extract_screenshot_text(image_bytes):
-    """Run local OCR; no image is sent to a different Groq model."""
-    try:
-        image = Image.open(BytesIO(image_bytes))
-        image.verify()
-        image = Image.open(BytesIO(image_bytes)).convert("RGB")
-    except (UnidentifiedImageError, OSError, ValueError):
-        raise HTTPException(
-            status_code=400,
-            detail="The uploaded image could not be opened. Please use a clear JPG or PNG screenshot."
-        )
-
-    try:
-        import numpy as np
-        result, _elapsed = get_ocr_engine()(np.asarray(image))
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Screenshot text reading is unavailable. Check the OCR package installation."
-        ) from exc
-
-    lines = []
-    for item in result or []:
-        if len(item) >= 2 and item[1]:
-            lines.append(str(item[1]).strip())
-
-    return "\n".join(line for line in lines if line)
 
 
 @app.post("/api/analyze-screenshot")
@@ -1605,75 +1589,158 @@ async def analyze_screenshot(
     session_id = clean_session_id(session_id)
 
     if not file.filename:
-        raise HTTPException(status_code=400, detail="No filename provided.")
+        raise HTTPException(
+            status_code=400,
+            detail="No filename provided."
+        )
 
-    allowed_types = {"image/jpeg", "image/png", "image/webp"}
-    content_type = (file.content_type or "").lower()
+    allowed_types = {
+        "image/jpeg": "image/jpeg",
+        "image/png": "image/png",
+        "image/webp": "image/webp"
+    }
+    allowed_extensions = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp"
+    }
+
     extension = os.path.splitext(file.filename.lower())[1]
-    allowed_extensions = {".jpg", ".jpeg", ".png", ".webp"}
+    content_type = (file.content_type or "").lower()
 
     if content_type not in allowed_types and extension not in allowed_extensions:
         raise HTTPException(
             status_code=400,
-            detail="Only JPG, JPEG, PNG, and WEBP screenshots are supported."
+            detail="Only JPG, JPEG, PNG, and WEBP images are supported."
         )
+
+    mime_type = (
+        content_type
+        if content_type in allowed_types
+        else allowed_extensions[extension]
+    )
 
     image_bytes = await file.read()
-    if not image_bytes:
-        raise HTTPException(status_code=400, detail="The uploaded image is empty.")
-    if len(image_bytes) > MAX_IMAGE_SIZE:
-        raise HTTPException(status_code=413, detail="Image exceeds the 8 MB limit.")
 
-    extracted_text = extract_screenshot_text(image_bytes)
-    if not extracted_text.strip():
+    if not image_bytes:
         raise HTTPException(
             status_code=400,
-            detail="No readable text was found. Please upload a clearer payment screenshot."
+            detail="The uploaded image is empty."
         )
 
-    session = get_session(session_id)
+    if len(image_bytes) > MAX_IMAGE_SIZE:
+        raise HTTPException(
+            status_code=413,
+            detail="Image exceeds the 14 MB limit."
+        )
+
+    if not API_KEYS.get("api_3"):
+        error_message = "GROQ_API_KEY_3 is not configured."
+        record_role_diagnostic(
+            "image_analysis",
+            "failed",
+            error=error_message
+        )
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "model_status": "failed",
+                "model": QWEN_VISION_MODEL,
+                "message": error_message
+            }
+        )
+
     actual_records = get_payment_context(
         session_id=session_id,
         date_range="unspecified"
     )
 
+    encoded_image = base64.b64encode(image_bytes).decode("ascii")
+    image_data_url = f"data:{mime_type};base64,{encoded_image}"
+
     messages = [
-        {"role": "system", "content": SCREENSHOT_PROMPT},
+        {
+            "role": "system",
+            "content": SCREENSHOT_PROMPT
+        },
         {
             "role": "user",
-            "content": (
-                "OCR text from the uploaded payment screenshot:\n"
-                + extracted_text[:12000]
-                + "\n\nActual received-payment records supplied by the backend:\n"
-                + json.dumps(actual_records, ensure_ascii=False)
-                + "\n\nCompare the screenshot claim with these records. "
-                  "Do not treat OCR text as verified transaction evidence."
-            )
+            "content": [
+                {
+                    "type": "text",
+                    "text": (
+                        "Inspect this uploaded image. If it shows a "
+                        "payment, compare its visible details with the "
+                        "backend received-payment records below. "
+                        "Backend records: "
+                        + json.dumps(actual_records, ensure_ascii=False)
+                    )
+                },
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": image_data_url
+                    }
+                }
+            ]
         }
     ]
 
-    # Uses the existing Groq chat-completions method and configured
-    # GROQ_MODEL (default openai/gpt-oss-120b). No second vision model.
-    reply = await call_ai_with_fallback(
-        role="normal_response",
-        messages=messages,
-        preferred_order=["api_2", "api_3", "api_1"],
-        temperature=0.1,
-        max_tokens=900
-    )
+    try:
+        reply = await groq_request(
+            api_name="api_3",
+            messages=messages,
+            temperature=0.1,
+            max_tokens=1000
+        )
+
+        record_role_diagnostic(
+            "image_analysis",
+            "working",
+            used_api="api_3",
+            attempts=[{
+                "api": "api_3",
+                "model": QWEN_VISION_MODEL,
+                "status": "success"
+            }]
+        )
+
+    except GroqServiceError as exc:
+        record_role_diagnostic(
+            "image_analysis",
+            "failed",
+            attempts=[{
+                "api": "api_3",
+                "model": QWEN_VISION_MODEL,
+                "status": "failed",
+                "error": exc.to_dict()
+            }],
+            error=exc.to_dict()
+        )
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "model_status": "failed",
+                "model": QWEN_VISION_MODEL,
+                "used_api": "api_3",
+                "message": exc.message,
+                "error": exc.to_dict()
+            }
+        )
 
     return {
         "success": True,
+        "model_status": "working",
+        "model": QWEN_VISION_MODEL,
         "filename": file.filename,
         "reply": reply,
-        "extracted_text": extracted_text,
         "records_checked": actual_records.get("records_found", 0),
-        "used_api": ROLE_DIAGNOSTICS["normal_response"]["used_api"]
+        "used_api": "api_3"
     }
 
 
-# ============================================================
-# PDF STATEMENT ANALYSIS
+
 # ============================================================
 
 @app.post("/api/analyze-statement")
