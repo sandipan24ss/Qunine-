@@ -1,5 +1,9 @@
 fastapi
+uvicorn
 httpx
 pydantic
-python-multipart
 pypdf
+python-multipart
+Pillow
+numpy
+rapidocr-onnxruntime
