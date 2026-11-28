@@ -4,6 +4,3 @@ httpx
 pydantic
 pypdf
 python-multipart
-Pillow
-numpy
-rapidocr-onnxruntime
