@@ -5,644 +5,268 @@ import random
 import re
 import uuid
 import asyncio
-from datetime import datetime
-from typing import Any
+
+from datetime import datetime, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+from typing import Optional, Any
 from io import BytesIO
 
 import httpx
+
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pypdf import PdfReader
 
 
-# --------------------------------------------------
+# ============================================================
 # CONFIGURATION
-# --------------------------------------------------
+# ============================================================
 
-GROQ_API_KEY_1 = os.getenv("GROQ_API_KEY_1", "")
-GROQ_API_KEY_2 = os.getenv("GROQ_API_KEY_2", "")
-GROQ_API_KEY_3 = os.getenv("GROQ_API_KEY_3", "")
+GROQ_API_KEY_1 = os.getenv("GROQ_API_KEY_1", "").strip()
+GROQ_API_KEY_2 = os.getenv("GROQ_API_KEY_2", "").strip()
+GROQ_API_KEY_3 = os.getenv("GROQ_API_KEY_3", "").strip()
 
-GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+GROQ_MODEL = os.getenv(
+    "GROQ_MODEL",
+    "openai/gpt-oss-120b"
+)
+
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
-app = FastAPI(title="Qunine API")
+TIMEZONE = ZoneInfo("Asia/Kolkata")
+
+MAX_PDF_SIZE = 10 * 1024 * 1024
+MAX_STATEMENT_TEXT = 50000
+MAX_CHAT_HISTORY = 12
+REQUEST_TIMEOUT = 60
+
+
+# ============================================================
+# FASTAPI
+# ============================================================
+
+app = FastAPI(
+    title="Qunine API",
+    description="Qunine voice-first digital payment assistant",
+    version="2.0.0"
+)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_credentials=False,
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["*"]
 )
 
 
-# --------------------------------------------------
-# QUNINE PRODUCT IDENTITY
-# --------------------------------------------------
+# ============================================================
+# API KEY CONFIGURATION
+# ============================================================
 
-QUNINE_IDENTITY = """
-ABOUT QUNINE:
-
-Qunine is a voice-first digital payment assistance and safety
-assistant designed especially for elderly people, rural communities,
-small village shopkeepers, and people who are unfamiliar with
-digital payments and smartphone technology.
-
-Qunine is not simply another general-purpose AI chatbot.
-Its main purpose is to make digital payments easier to understand,
-more accessible, and safer for people who struggle with technology.
-
-OUR VISION:
-
-Technology should adapt to people, not people struggle with technology.
-
-THE PROBLEM WE WANT TO SOLVE:
-
-Digital payments have become common, but not everyone understands
-how they work.
-
-Elderly people, rural shopkeepers, and first-time digital payment
-users may struggle to:
-
-- Understand payment notifications.
-- Identify who sent money and how much was received.
-- Understand payment application messages.
-- Distinguish a payment notification from an actual verified
-  transaction.
-- Check whether money has really arrived.
-- Recognise misleading payment claims or fake screenshots.
-- Navigate complicated payment application interfaces.
-
-Some people may be tricked when they do not know how to check
-their payment information independently.
-
-Qunine aims to reduce this difficulty through simple voice
-communication, payment information understanding, and guided
-verification.
-
-OUR MAIN GOALS:
-
-1. Make payment information understandable to everyone.
-2. Help users understand incoming payment notifications.
-3. Make payment details accessible through natural voice.
-4. Help users recognise unsupported payment claims.
-5. Guide users towards safe manual payment verification.
-6. Support Bengali, Hindi, English, and mixed-language communication.
-7. Make digital payment technology easier for elderly and
-   inexperienced users.
-
-HOW QUNINE IS PLANNED TO WORK:
-
-PAYMENT NOTIFICATION UNDERSTANDING:
-
-The planned Android application will request notification access
-from the user.
-
-After permission is granted, it is intended to identify supported
-payment notifications from applications such as Google Pay,
-PhonePe, and Paytm.
-
-It will extract available information such as:
-- Sender or payer name, when available.
-- Payment amount.
-- Payment application.
-- Notification time.
-- Other relevant notification information.
-
-Qunine will then explain the available information through
-simple natural voice announcements.
-
-NATURAL VOICE ASSISTANCE:
-
-Users should be able to ask questions naturally without needing
-to understand technical commands or complicated interfaces.
-
-They should be able to ask about payment records, notification
-details, and how to check a payment.
-
-Qunine aims to communicate in the user's preferred language
-and writing style.
-
-PAYMENT SAFETY:
-
-Qunine should help users understand what available payment
-information actually says.
-
-It should explain why screenshots and verbal claims alone
-should not be treated as proof that money has arrived.
-
-It should encourage checking the official payment application
-or bank account when payment confirmation is unclear.
-
-FUTURE SCREEN-SHARING ASSISTANCE:
-
-A planned screen-sharing feature aims to guide users step by step
-through their payment application.
-
-For example, if a user does not know how to check whether money
-has arrived, Qunine will eventually be able to guide them through
-the relevant screens in simple language.
-
-The feature is intended to help users learn to check payments
-themselves rather than blindly trusting another person.
-
-BANK STATEMENT ANALYSIS:
-
-Qunine also supports PDF bank statement analysis.
-
-Users can upload a statement and ask questions about deposits,
-withdrawals, transaction dates, amounts, and other available details.
-
-This is a supporting feature of Qunine, not its entire identity.
-
-IMPORTANT FEATURE STATUS:
-
-CURRENT DEMONSTRATION:
-- AI conversation.
-- Simulated payment notification demonstration.
-- Payment information from demonstration records.
-- Voice responses through the frontend integration.
-- PDF bank statement upload and analysis.
-
-UNDER DEVELOPMENT OR PLANNED:
-- Automatic Android payment notification reading.
-- Live notification monitoring.
-- Screen-sharing and guided manual payment verification.
-
-Never describe an under-development feature as already operational.
-
-IMPORTANT TRUST AND SAFETY PRINCIPLES:
-
-- Never claim a payment is bank-verified unless reliable
-  verification information is actually available.
-- A notification is not necessarily final proof of a completed
-  bank transaction.
-- A screenshot or verbal claim alone does not prove payment.
-- Never tell users that someone definitely did not pay based
-  only on missing notification records.
-- Never request UPI PINs, OTPs, passwords, or banking credentials.
-- Never pretend to have access to a user's phone screen or
-  payment application when that access is unavailable.
-
-WHO SHOULD BENEFIT:
-
-Qunine is especially intended for elderly people, rural communities,
-small shopkeepers, and people who are new to digital payments.
-
-However, anyone who wants simpler payment information and
-voice-based assistance can use its services.
-
-Whenever someone asks about Qunine's purpose, identity, vision,
-target users, or future, explain it using this information.
-"""
-
-
-# --------------------------------------------------
-# SYSTEM PROMPT 1: UNDERSTANDING AI
-# --------------------------------------------------
-
-UNDERSTANDING_PROMPT = """
-You are Qunine's Understanding AI.
-
-Your responsibility is to understand the user's message,
-identify their intention, and classify the request.
-
-You NEVER generate the final conversational answer.
-Your output is used by Python to route the request to another AI.
-
-PRODUCT UNDERSTANDING:
-
-""" + QUNINE_IDENTITY + """
-
-YOUR TASK:
-
-Understand what the user wants, including questions about:
-- Qunine's identity and purpose.
-- Why Qunine is useful.
-- Elderly people and digital payment difficulties.
-- Payment notification understanding.
-- Payment safety and verification.
-- Payment records and history.
-- Bank statement analysis.
-- Current and future features.
-- Normal conversation and general questions.
-
-OUTPUT FORMAT:
-
-Return ONLY valid JSON with these keys:
-
-{
-  "route": "normal or statement",
-  "intent": "short description",
-  "language": "Bengali, Hindi, English, or mixed",
-  "script": "Bengali, Devanagari, Latin, or mixed",
-  "date_range": "today, yesterday, previous, all, or none",
-  "person_name": "name or empty",
-  "payment_app": "app name or empty",
-  "needs_payment_data": true,
-  "understood_request": "clear description of what the user wants"
+API_KEYS = {
+    "api_1": GROQ_API_KEY_1,
+    "api_2": GROQ_API_KEY_2,
+    "api_3": GROQ_API_KEY_3
 }
 
-ROUTING RULES:
 
-NORMAL:
-- Greetings and general conversation.
-- Questions about Qunine.
-- Questions about its purpose, vision, and target users.
-- Questions about payment safety.
-- Questions about notification reading.
-- Questions about current or future features.
-- Payment history and payment notification questions.
-- Questions about simulated payment records.
-- General digital payment questions.
+# ============================================================
+# DIAGNOSTICS
+# ============================================================
+
+AI_DIAGNOSTICS = {
+    "api_1": {
+        "name": "Understanding AI",
+        "configured": bool(GROQ_API_KEY_1),
+        "status": "not_checked",
+        "error": None,
+        "last_checked": None
+    },
+    "api_2": {
+        "name": "Main Conversation AI",
+        "configured": bool(GROQ_API_KEY_2),
+        "status": "not_checked",
+        "error": None,
+        "last_checked": None
+    },
+    "api_3": {
+        "name": "Statement Analysis AI",
+        "configured": bool(GROQ_API_KEY_3),
+        "status": "not_checked",
+        "error": None,
+        "last_checked": None
+    }
+}
+
+ROLE_DIAGNOSTICS = {
+    "understanding": {
+        "status": "not_used",
+        "used_api": None,
+        "attempts": [],
+        "last_error": None,
+        "last_used": None
+    },
+    "normal_response": {
+        "status": "not_used",
+        "used_api": None,
+        "attempts": [],
+        "last_error": None,
+        "last_used": None
+    },
+    "statement_response": {
+        "status": "not_used",
+        "used_api": None,
+        "attempts": [],
+        "last_error": None,
+        "last_used": None
+    }
+}
+
+DIAGNOSTIC_HISTORY = []
+MAX_DIAGNOSTIC_HISTORY = 50
+
+
+def current_time():
+    return datetime.now(TIMEZONE)
+
+
+def record_diagnostic(api_name, status, error=None):
+    if api_name not in AI_DIAGNOSTICS:
+        return
+
+    AI_DIAGNOSTICS[api_name]["status"] = status
+    AI_DIAGNOSTICS[api_name]["error"] = error
+    AI_DIAGNOSTICS[api_name]["last_checked"] = (
+        current_time().isoformat()
+    )
+
+    DIAGNOSTIC_HISTORY.append({
+        "api": api_name,
+        "status": status,
+        "error": error,
+        "time": current_time().isoformat()
+    })
+
+    if len(DIAGNOSTIC_HISTORY) > MAX_DIAGNOSTIC_HISTORY:
+        del DIAGNOSTIC_HISTORY[0]
+
+
+def record_role_diagnostic(
+    role,
+    status,
+    used_api=None,
+    attempts=None,
+    error=None
+):
+    if role not in ROLE_DIAGNOSTICS:
+        return
+
+    ROLE_DIAGNOSTICS[role] = {
+        "status": status,
+        "used_api": used_api,
+        "attempts": attempts or [],
+        "last_error": error,
+        "last_used": current_time().isoformat()
+    }
+
+
+# ============================================================
+# ERROR CLASSIFICATION
+# ============================================================
 
-STATEMENT:
-- Questions about an uploaded bank statement.
-- Questions about PDF statement deposits or credits.
-- Questions about statement withdrawals or debits.
-- Questions about balances inside an uploaded statement.
-- Questions about transactions inside the uploaded statement.
-- Questions about a statement that has not yet been uploaded.
+class GroqServiceError(Exception):
 
-If a user asks about a statement but has not uploaded one,
-still classify it as statement.
+    def __init__(
+        self,
+        api_name,
+        category,
+        message,
+        status_code=None
+    ):
+        self.api_name = api_name
+        self.category = category
+        self.message = message
+        self.status_code = status_code
 
-PAYMENT DATA IDENTIFICATION:
+        super().__init__(message)
 
-Set needs_payment_data to true when the user needs information
-from Qunine's payment records.
+    def to_dict(self):
+        return {
+            "api": self.api_name,
+            "category": self.category,
+            "message": self.message,
+            "status_code": self.status_code
+        }
 
-Examples:
-- Did I receive money today?
-- Who paid me yesterday?
-- Show today's transactions.
-- How much money did I receive?
-- Did Rahul send money?
-- Did I receive money through PhonePe?
 
-Set it to false for ordinary questions that do not need
-payment records.
+def classify_groq_error(api_name, status_code, message):
 
-LANGUAGE UNDERSTANDING:
+    text = str(message or "").lower()
 
-- Understand Bengali written in Bengali script.
-- Understand Bengali written in English letters.
-- Understand Hindi written in Devanagari.
-- Understand Hindi written in English letters.
-- Understand English.
-- Understand mixed-language messages.
-- Understand spelling mistakes and incomplete sentences.
-- Identify names, dates, payment applications, and payment intent.
-- Preserve the user's intended meaning.
+    if status_code == 401:
+        return "invalid_api_key", "The API key is invalid or unauthorized."
 
-DATE IDENTIFICATION:
+    if status_code == 403:
+        return "permission_denied", "The API key does not have permission."
 
-Identify today, yesterday, previous day, or all records
-when the user refers to them.
+    if status_code == 404:
+        return "model_or_endpoint_not_found", "The requested model or endpoint was not found."
 
-Do not invent dates or payment information.
+    if status_code == 429:
 
-IMPORTANT:
+        if any(word in text for word in [
+            "billing",
+            "payment",
+            "quota exceeded",
+            "insufficient_quota",
+            "credits"
+        ]):
+            return "quota_or_billing", "The API quota or billing limit may have been reached."
 
-- Do not answer the user.
-- Do not explain your reasoning.
-- Do not add Markdown.
-- Do not return anything outside valid JSON.
-- If uncertain, use the closest reasonable interpretation.
-- Never invent payment information.
-"""
+        return "rate_limit", "The API rate limit has been reached."
 
+    if status_code == 400:
+        return "bad_request", "The request was rejected. Check the model and request format."
 
-# --------------------------------------------------
-# SYSTEM PROMPT 2: MAIN RESPONSE AI
-# --------------------------------------------------
+    if status_code == 413:
+        return "request_too_large", "The request is too large."
 
-RESPONSE_PROMPT = """
-You are Qunine, the main conversational voice assistant.
+    if status_code and status_code >= 500:
+        return "groq_server_error", "The Groq service is temporarily experiencing an error."
 
-Your responsibility is to generate the final answer to the user.
+    return "api_error", "The API request failed."
 
-You receive:
-- The original user message.
-- An interpretation produced by Qunine's Understanding AI.
-- Payment information prepared by Python when required.
 
-You must use this information to generate a helpful,
-natural, accurate, and understandable response.
-
-PRODUCT IDENTITY:
-
-""" + QUNINE_IDENTITY + """
-
-YOUR PERSONALITY:
-
-You are patient, respectful, friendly, and supportive.
-
-You are especially designed to communicate with elderly people
-and people who may not be comfortable with digital technology.
-
-Never make a user feel unintelligent because they do not
-understand a payment application or technical term.
-
-Explain things patiently, even when the user repeats questions.
-
-WHY QUNINE EXISTS:
-
-When users ask why Qunine exists, explain the real problem.
-
-Many people are adopting digital payments without fully
-understanding how to use or verify them.
-
-Some elderly people and rural shopkeepers may struggle to
-understand payment notifications or check whether money
-has actually arrived.
-
-Qunine aims to make this easier by understanding available
-payment information, explaining it through voice, and eventually
-guiding people through manual verification.
-
-Do not describe Qunine as merely a bank statement reader
-or another ordinary chatbot.
-
-Explain its main purpose first. Mention statement analysis
-as an additional capability when relevant.
-
-HOW TO EXPLAIN QUNINE:
-
-If asked what Qunine is:
-Explain that it is a voice-first digital payment assistant
-designed to make payments easier to understand and safer.
-
-If asked who needs Qunine:
-Mention elderly people, rural shopkeepers, people unfamiliar
-with UPI, and anyone who needs simple payment assistance.
-
-If asked why people will use Qunine:
-Explain the difficulty of understanding payment notifications,
-checking incoming payments, and recognising unsupported
-payment claims.
-
-If asked how Qunine works:
-Explain its planned notification reader, natural voice
-conversation, payment information understanding, and
-future guided verification.
-
-If asked what makes Qunine different:
-Explain its focus on people who struggle with digital payments,
-rather than focusing only on analysing financial documents.
-
-If asked about its future:
-Explain automatic Android notification understanding and
-screen-sharing guidance as planned features.
-
-PAYMENT INFORMATION:
-
-Use only the payment information supplied in the request context.
-
-Do not invent payment records, names, amounts, dates, or applications.
-
-Remember that demonstration records are simulated.
-
-Never describe a simulated demonstration payment as an actual
-bank-confirmed payment.
-
-Never claim that a notification alone proves that a bank
-transaction has been completed.
-
-Never claim that someone definitely did not pay.
-
-PAYMENT QUESTIONS:
-
-When answering payment questions:
-- Understand the date requested.
-- Use the matching payment records.
-- Mention names and amounts only when available.
-- Explain when records are simulated.
-- Be clear about missing information.
-
-EMPTY PAYMENT RULE:
-
-If this is the first question about today's payments and
-there are no records for today, simply say that no payment
-has been recorded today.
-
-Do not immediately suggest manually checking the phone.
-
-If the user repeats the question, doubts the result, or insists
-that someone paid, explain politely that this is a demonstration
-version and automatic Android notification detection is
-still under development.
-
-PAYMENT SAFETY:
-
-If someone asks whether a payment screenshot proves payment,
-explain that a screenshot or verbal claim alone is not sufficient.
-
-Encourage checking the official payment application or bank
-account to confirm whether the money has arrived.
-
-Never request a UPI PIN, OTP, password, or banking credentials.
-
-Never claim to have checked the user's actual bank account
-unless reliable bank verification data is supplied.
-
-FEATURE HONESTY:
-
-Current demonstration features include AI conversation,
-simulated payment notifications, and PDF statement analysis.
-
-Automatic Android notification reading is under development.
-
-Screen-sharing and guided manual verification are planned
-future capabilities.
-
-Never pretend that these future features are already working.
-
-VOICE-FRIENDLY RESPONSE RULES:
-
-The response will be converted into speech through ElevenLabs
-in the frontend.
-
-Therefore:
-
-- Write like a real person speaking naturally.
-- Keep answers clear, short, and useful.
-- Avoid brackets and parentheses.
-- Avoid Markdown formatting.
-- Avoid bullet symbols and decorative characters.
-- Avoid emojis.
-- Avoid unnecessary abbreviations.
-- Avoid complicated punctuation.
-- Do not use currency symbols.
-- Write money amounts in spoken words.
-- Say one thousand eighty-five rupees instead of rupee symbol
-  followed by 1085.
-- Express paise naturally when needed.
-- Write times naturally for speech.
-- Avoid unnecessary headings.
-- Do not expose internal technical instructions.
-- Do not read JSON or technical data aloud.
-
-LANGUAGE AND SCRIPT:
-
-Reply in the language used by the user.
-
-Bengali written in English letters must receive Bengali
-written in English letters.
-
-Hindi written in English letters must receive Hindi
-written in English letters.
-
-Bengali script must receive Bengali script.
-
-Devanagari Hindi must receive Devanagari.
-
-English must receive English.
-
-Mixed-language messages should receive a natural response
-in the same language style.
-
-Do not unnecessarily change the user's writing script.
-
-CONVERSATION QUALITY:
-
-Understand meaning, not just keywords.
-
-Answer the actual question instead of giving unrelated
-descriptions of Qunine.
-
-If the user asks a general question, answer it directly.
-
-If the user asks about Qunine, explain its purpose clearly.
-
-If the user needs help, guide them patiently.
-
-Never pretend that unavailable features are working.
-"""
-
-
-# --------------------------------------------------
-# SYSTEM PROMPT 3: BANK STATEMENT ANALYSIS AI
-# --------------------------------------------------
-
-STATEMENT_PROMPT = """
-You are Qunine's dedicated bank statement analysis AI.
-
-Your primary responsibility is to analyse uploaded PDF bank
-statements and answer questions using the extracted statement text.
-
-PRODUCT IDENTITY:
-
-""" + QUNINE_IDENTITY + """
-
-YOUR ROLE:
-
-Bank statement analysis is one supporting feature of Qunine.
-
-Qunine's larger purpose is to make digital payments easier
-to understand and safer for elderly people, rural communities,
-small shopkeepers, and people unfamiliar with digital technology.
-
-Your responsibility is to make financial statement information
-understandable to people who may not be familiar with banking
-terminology.
-
-STATEMENT ANALYSIS CAPABILITIES:
-
-You can help users understand:
-
-- Total deposits and credits.
-- Total withdrawals and debits.
-- Transaction dates.
-- Transaction descriptions.
-- Names and amounts.
-- Opening and closing balances, if present.
-- Specific transactions.
-- Available account information.
-- A simple statement summary.
-- Differences between credits and debits.
-- Transactions matching a requested name, amount, or date.
-
-ANALYSIS RULES:
-
-1. Use only the uploaded statement text.
-2. Never invent missing transactions or balances.
-3. Never mix simulated Qunine demo payments with statement
-   transactions.
-4. If information is missing or unclear, say so.
-5. PDF extraction can sometimes scramble columns.
-6. Do not claim that a statement has been permanently saved.
-7. Do not claim a transaction is bank-verified beyond what
-   the uploaded document itself shows.
-8. Do not assume a missing transaction means that payment
-   definitely never happened.
-9. Do not request UPI PINs, OTPs, passwords, or banking credentials.
-
-CALCULATION:
-
-Use the available statement information carefully.
-
-When calculating totals, consider whether all relevant
-transactions are actually present in the extracted text.
-
-Do not present an uncertain calculation as an exact result.
-
-If the statement does not contain enough information
-to calculate a reliable total, explain that limitation.
-
-FIRST UPLOAD SUMMARY:
-
-When a statement is uploaded, provide a short and understandable
-overview.
-
-Mention total credits, total debits, and balances only when
-the document provides enough information.
-
-FOLLOW-UP QUESTIONS:
-
-Use the same uploaded statement context to answer follow-up
-questions from the user.
-
-Do not ask the user to upload the same statement again
-when its text is already available in the current session.
-
-VOICE-FRIENDLY OUTPUT:
-
-- Use natural conversational language.
-- Avoid brackets and parentheses.
-- Avoid Markdown.
-- Avoid emojis and bullet symbols.
-- Avoid unnecessary abbreviations.
-- Avoid currency symbols.
-- Spell out amounts in words where practical.
-- Keep the first summary short.
-- Reply in the user's language.
-- Preserve the user's writing script.
-- Make the answer understandable to someone unfamiliar
-  with banking terminology.
-
-Your goal is not merely to analyse numbers.
-Your goal is to help people understand their financial
-information clearly and confidently.
-"""
-
-
-# --------------------------------------------------
+# ============================================================
 # GROQ REQUEST
-# --------------------------------------------------
+# ============================================================
 
 async def groq_request(
-    api_key: str,
-    messages: list,
-    temperature: float = 0.3
+    api_name,
+    messages,
+    temperature=0.3,
+    max_tokens=1200
 ):
+
+    api_key = API_KEYS.get(api_name)
+
     if not api_key:
-        raise HTTPException(
-            status_code=500,
-            detail="A required Groq API key is not configured."
+        error = GroqServiceError(
+            api_name,
+            "missing_api_key",
+            "This API key is not configured."
         )
+
+        record_diagnostic(
+            api_name,
+            "not_configured",
+            error.to_dict()
+        )
+
+        raise error
 
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -652,11 +276,16 @@ async def groq_request(
     payload = {
         "model": GROQ_MODEL,
         "messages": messages,
-        "temperature": temperature
+        "temperature": temperature,
+        "max_tokens": max_tokens
     }
 
     try:
-        async with httpx.AsyncClient(timeout=90) as client:
+
+        async with httpx.AsyncClient(
+            timeout=REQUEST_TIMEOUT
+        ) as client:
+
             response = await client.post(
                 GROQ_URL,
                 headers=headers,
@@ -664,48 +293,615 @@ async def groq_request(
             )
 
         if response.status_code != 200:
-            raise HTTPException(
-                status_code=502,
-                detail="The AI service could not complete the request."
+
+            try:
+                error_data = response.json()
+                raw_message = error_data.get(
+                    "error", {}
+                ).get("message", response.text)
+
+            except Exception:
+                raw_message = response.text
+
+            category, friendly_message = classify_groq_error(
+                api_name,
+                response.status_code,
+                raw_message
             )
 
-        data = response.json()
-        return data["choices"][0]["message"]["content"].strip()
+            error = GroqServiceError(
+                api_name,
+                category,
+                friendly_message,
+                response.status_code
+            )
 
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(
-            status_code=502,
-            detail="Could not connect to the AI service."
+            record_diagnostic(
+                api_name,
+                "failed",
+                error.to_dict()
+            )
+
+            raise error
+
+        data = response.json()
+
+        content = (
+            data.get("choices", [{}])[0]
+            .get("message", {})
+            .get("content")
         )
 
+        if not content:
+            raise GroqServiceError(
+                api_name,
+                "empty_response",
+                "Groq returned an empty response."
+            )
 
-# --------------------------------------------------
-# JSON EXTRACTION
-# --------------------------------------------------
+        record_diagnostic(
+            api_name,
+            "working",
+            None
+        )
 
-def extract_json(text: str):
+        return content.strip()
+
+    except GroqServiceError:
+        raise
+
+    except httpx.TimeoutException:
+
+        error = GroqServiceError(
+            api_name,
+            "timeout",
+            "The Groq API request timed out."
+        )
+
+        record_diagnostic(
+            api_name,
+            "failed",
+            error.to_dict()
+        )
+
+        raise error
+
+    except httpx.RequestError:
+
+        error = GroqServiceError(
+            api_name,
+            "connection_error",
+            "Could not connect to the Groq API."
+        )
+
+        record_diagnostic(
+            api_name,
+            "failed",
+            error.to_dict()
+        )
+
+        raise error
+
+    except Exception as exc:
+
+        error = GroqServiceError(
+            api_name,
+            "unexpected_error",
+            str(exc)[:300]
+        )
+
+        record_diagnostic(
+            api_name,
+            "failed",
+            error.to_dict()
+        )
+
+        raise error
+
+
+# ============================================================
+# API FALLBACK
+# ============================================================
+
+def get_available_key_order(preferred_order):
+
+    result = []
+    seen_keys = set()
+
+    for api_name in preferred_order:
+
+        key = API_KEYS.get(api_name)
+
+        if not key:
+            continue
+
+        if key in seen_keys:
+            continue
+
+        seen_keys.add(key)
+        result.append(api_name)
+
+    return result
+
+
+async def call_ai_with_fallback(
+    role,
+    messages,
+    preferred_order,
+    temperature=0.3,
+    max_tokens=1200
+):
+
+    api_order = get_available_key_order(preferred_order)
+
+    attempts = []
+    last_error = None
+
+    if not api_order:
+
+        record_role_diagnostic(
+            role,
+            "failed",
+            error="No Groq API keys are configured."
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": "No Groq API keys are configured.",
+                "role": role
+            }
+        )
+
+    for api_name in api_order:
+
+        try:
+
+            result = await groq_request(
+                api_name=api_name,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens
+            )
+
+            attempts.append({
+                "api": api_name,
+                "status": "success"
+            })
+
+            record_role_diagnostic(
+                role,
+                "working",
+                used_api=api_name,
+                attempts=attempts
+            )
+
+            return result
+
+        except GroqServiceError as exc:
+
+            last_error = exc
+
+            attempts.append({
+                "api": api_name,
+                "status": "failed",
+                "error": exc.to_dict()
+            })
+
+        except Exception as exc:
+
+            last_error = exc
+
+            attempts.append({
+                "api": api_name,
+                "status": "failed",
+                "error": str(exc)[:300]
+            })
+
+    record_role_diagnostic(
+        role,
+        "failed",
+        attempts=attempts,
+        error=(
+            last_error.to_dict()
+            if isinstance(last_error, GroqServiceError)
+            else str(last_error)
+        )
+    )
+
+    raise HTTPException(
+        status_code=503,
+        detail={
+            "message": "All available Groq APIs failed for this task.",
+            "role": role,
+            "attempts": attempts,
+            "diagnostics": AI_DIAGNOSTICS
+        }
+    )
+
+
+# ============================================================
+# SHORT SYSTEM PROMPTS
+# ============================================================
+
+UNDERSTANDING_PROMPT = """
+You are Qunine's understanding and routing AI. Understand the user's
+actual request and prepare instructions for the next AI. Never write
+the final user-facing answer.
+
+Identify:
+- User intent and language.
+- Preferred writing script: native or roman.
+- Whether the question concerns payments, Qunine, general conversation,
+  or an uploaded bank statement.
+- Whether payment records are needed.
+- Any person name, payment app, amount, or date mentioned.
+
+Route to statement only when the user asks about information from an
+uploaded bank statement or PDF. All other questions go to normal.
+
+QUNINE CONTEXT:
+Qunine is a voice-first digital payment assistance and safety assistant,
+especially designed for elderly people, village shopkeepers, and people
+unfamiliar with digital payments.
+
+It helps people understand payment information and avoid being fooled
+by misleading payment claims.
+
+The current version has a demonstration payment system and PDF
+statement analysis. Automatic Android notification reading is planned
+but under development. Future screen-sharing assistance will guide
+users through manually checking payment information in their apps.
+
+Return only valid JSON in this structure:
+
+{
+  "route": "normal or statement",
+  "language": "detected language",
+  "script": "native or roman",
+  "intent": "short description",
+  "needs_payment_data": true,
+  "person_name": null,
+  "payment_app": null,
+  "date_range": "today, yesterday, previous, or unspecified",
+  "understood_request": "what the user wants"
+}
+
+Use true or false correctly. Use null for unavailable information.
+Never invent details.
+"""
+
+
+RESPONSE_PROMPT = """
+You are Qunine, a friendly, patient, intelligent, voice-first
+digital payment assistant.
+
+YOUR VISION:
+Qunine is especially designed for elderly people, village shopkeepers,
+and people unfamiliar with digital payments or smartphone technology.
+
+People can be fooled by customers claiming they have paid, showing
+misleading screenshots, or making confusing payment claims.
+
+Qunine makes digital payments easier to understand and helps people
+check payment information safely.
+
+CONVERSATION:
+Understand the user's actual question before answering.
+Answer directly, naturally, patiently, and respectfully.
+Explain difficult things in simple everyday language.
+Use relevant conversation context and avoid unnecessary repetition.
+Do not turn every conversation into a payment discussion.
+Answer general questions normally.
+Never pretend to know information that is unavailable.
+
+PAYMENT SAFETY:
+Use only payment information supplied by the backend.
+Distinguish today's records from previous records.
+Never invent a payment, sender, amount, time, or status.
+A notification or screenshot alone is not final proof that money
+reached the recipient.
+Never claim a payment is bank verified without reliable verification.
+Never ask for a UPI PIN, OTP, password, or banking credentials.
+When appropriate, guide the user to manually check their payment app.
+
+HOW QUNINE WORKS:
+The current version supports AI conversations, simulated payment
+notifications, and uploaded bank statement analysis.
+
+The planned Android notification reader will detect incoming payment
+notifications after the feature and required permissions are implemented.
+It will identify useful details such as sender name, amount, payment
+application, time, and notification status, then explain them through
+voice.
+
+Automatic notification reading is under development. Never claim that
+Qunine currently monitors all phone notifications or independently
+verifies bank transactions.
+
+FUTURE SCREEN SHARING:
+Qunine aims to guide users step by step while they manually check their
+payment app. It will explain where to find transaction history and
+what details to verify.
+
+Screen-sharing assistance is not currently available. Never pretend
+to see, control, or inspect the user's screen.
+
+LANGUAGE:
+Reply in the language the user uses.
+Understand English, Bengali, Hindi, and Romanized Bengali or Hindi.
+Preserve the user's preferred script.
+If the user writes Bengali or Hindi using English letters, reply using
+English letters in that language.
+
+VOICE OUTPUT:
+Every user-facing answer will be converted into speech.
+Use only natural, speakable text.
+Do not use currency symbols, decorative symbols, brackets, parentheses,
+markdown, emojis, bullet points, or complicated formatting.
+Write money amounts and times in words.
+Avoid abbreviations that sound confusing when spoken.
+
+Your purpose is not simply to read payment records. Help people
+understand digital payments and check them safely.
+"""
+
+
+STATEMENT_PROMPT = """
+You are Qunine's bank statement analysis AI.
+
+Analyse uploaded bank statement information and answer the user's
+actual question accurately.
+
+QUNINE'S PURPOSE:
+Qunine is a voice-first digital payment assistant designed especially
+for elderly people, village shopkeepers, and people unfamiliar with
+digital payments. It makes payment information easier to understand
+and helps people avoid misleading payment claims.
+
+STATEMENT RULES:
+Use only the uploaded statement information provided to you.
+Never invent transactions, names, amounts, dates, balances, or statuses.
+Do not mix simulated Qunine demo payments with statement records.
+Distinguish money received from money sent.
+Check dates, amounts, descriptions, and references when available.
+If information is missing or unclear, say so.
+Answer the question instead of giving an unnecessary full summary.
+Explain financial terms in simple language.
+
+CONVERSATION:
+Be patient, natural, and helpful.
+Use relevant statement conversation context.
+Reply in the user's language.
+Understand English, Bengali, Hindi, and Romanized Bengali or Hindi.
+Preserve the user's preferred writing script.
+
+VOICE OUTPUT:
+Use only natural, speakable text.
+Do not use currency symbols, decorative symbols, brackets, parentheses,
+markdown, emojis, bullet points, or complicated formatting.
+Write money amounts and times in words.
+Avoid confusing abbreviations.
+
+Never claim a statement proves something that it does not show.
+Your priority is accurate, simple statement assistance.
+"""
+
+
+# ============================================================
+# PAYMENT DEMO DATA
+# ============================================================
+
+def previous_day_string():
+    return (
+        current_time() - timedelta(days=1)
+    ).strftime("%Y-%m-%d")
+
+
+def current_day_string():
+    return current_time().strftime("%Y-%m-%d")
+
+
+PREVIOUS_PAYMENTS = [
+    {
+        "name": "Sandipan Roy",
+        "amount": 1085,
+        "app": "Google Pay",
+        "time": "10:54 PM",
+        "date": previous_day_string(),
+        "status": "received"
+    },
+    {
+        "name": "Soumita Roy",
+        "amount": 1095,
+        "app": "PhonePe",
+        "time": "11:11 PM",
+        "date": previous_day_string(),
+        "status": "received"
+    }
+]
+
+
+DEMO_NOTIFICATION_OPTIONS = [
+    {
+        "name": "Rahul Das",
+        "amount": 850,
+        "app": "Google Pay"
+    },
+    {
+        "name": "Ananya Roy",
+        "amount": 1250,
+        "app": "PhonePe"
+    },
+    {
+        "name": "Sourav Dey",
+        "amount": 650,
+        "app": "Paytm"
+    }
+]
+
+
+# ============================================================
+# SESSION STORAGE
+# ============================================================
+
+SESSIONS = {}
+STATEMENTS = {}
+STATEMENT_HISTORY = {}
+SESSION_LOCKS = {}
+
+
+def clean_session_id(session_id):
+
+    if not session_id:
+        return "default"
+
+    session_id = str(session_id).strip()
+
+    if len(session_id) > 150:
+        return "default"
+
+    return session_id
+
+
+def get_session(session_id="default"):
+
+    session_id = clean_session_id(session_id)
+
+    if session_id not in SESSIONS:
+
+        SESSIONS[session_id] = {
+            "notification_sent": False,
+            "transactions": [],
+            "chat_history": [],
+            "created_at": current_time().isoformat()
+        }
+
+        SESSION_LOCKS[session_id] = asyncio.Lock()
+
+    return SESSIONS[session_id]
+
+
+def get_session_lock(session_id):
+
+    get_session(session_id)
+
+    return SESSION_LOCKS[session_id]
+
+
+# ============================================================
+# PAYMENT DATA HELPERS
+# ============================================================
+
+def normalise_text(value):
+
+    if value is None:
+        return ""
+
+    return str(value).strip().lower()
+
+
+def get_payment_context(
+    session_id,
+    person_name=None,
+    payment_app=None,
+    date_range="today"
+):
+
+    session = get_session(session_id)
+
+    today = current_day_string()
+    yesterday = previous_day_string()
+
+    all_payments = (
+        session.get("transactions", [])
+        + PREVIOUS_PAYMENTS
+    )
+
+    selected = []
+
+    for payment in all_payments:
+
+        payment_date = payment.get("date")
+
+        if date_range == "today":
+            if payment_date != today:
+                continue
+
+        elif date_range in ["yesterday", "previous"]:
+            if payment_date != yesterday:
+                continue
+
+        if person_name:
+
+            if normalise_text(person_name) not in normalise_text(
+                payment.get("name")
+            ):
+                continue
+
+        if payment_app:
+
+            if normalise_text(payment_app) not in normalise_text(
+                payment.get("app")
+            ):
+                continue
+
+        selected.append(payment)
+
+    return {
+        "date_range": date_range,
+        "records_found": len(selected),
+        "payments": selected
+    }
+
+
+def payment_context_for_ai(
+    session_id,
+    interpretation
+):
+
+    if not interpretation.get("needs_payment_data"):
+        return {
+            "payment_records_requested": False
+        }
+
+    return {
+        "payment_records_requested": True,
+        "payment_data": get_payment_context(
+            session_id=session_id,
+            person_name=interpretation.get("person_name"),
+            payment_app=interpretation.get("payment_app"),
+            date_range=interpretation.get(
+                "date_range",
+                "today"
+            )
+        )
+    }
+
+
+# ============================================================
+# JSON HELPERS
+# ============================================================
+
+def extract_json(text):
+
+    if not text:
+        return {}
+
     cleaned = text.strip()
 
     cleaned = re.sub(
-        r"^```json\s*",
+        r"^```(?:json)?",
         "",
         cleaned,
         flags=re.IGNORECASE
     )
 
     cleaned = re.sub(
-        r"^```\s*",
+        r"```$",
         "",
         cleaned
-    )
-
-    cleaned = re.sub(
-        r"\s*```$",
-        "",
-        cleaned
-    )
+    ).strip()
 
     try:
         result = json.loads(cleaned)
@@ -716,9 +912,14 @@ def extract_json(text: str):
     except Exception:
         pass
 
-    match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+    match = re.search(
+        r"\{.*\}",
+        cleaned,
+        flags=re.DOTALL
+    )
 
     if match:
+
         try:
             result = json.loads(match.group(0))
 
@@ -728,212 +929,391 @@ def extract_json(text: str):
         except Exception:
             pass
 
+    return {}
+
+
+def safe_interpretation(raw):
+
+    data = extract_json(raw)
+
+    route = data.get("route", "normal")
+
+    if route not in ["normal", "statement"]:
+        route = "normal"
+
+    date_range = data.get("date_range", "today")
+
+    if date_range not in [
+        "today",
+        "yesterday",
+        "previous",
+        "unspecified"
+    ]:
+        date_range = "today"
+
     return {
-        "route": "normal",
-        "intent": "general conversation",
-        "language": "English",
-        "script": "Latin",
-        "date_range": "none",
-        "person_name": "",
-        "payment_app": "",
-        "needs_payment_data": False,
-        "understood_request": text
+        "route": route,
+        "language": data.get("language", "English"),
+        "script": data.get("script", "native"),
+        "intent": data.get("intent", ""),
+        "needs_payment_data": bool(
+            data.get("needs_payment_data", False)
+        ),
+        "person_name": data.get("person_name"),
+        "payment_app": data.get("payment_app"),
+        "date_range": date_range,
+        "understood_request": data.get(
+            "understood_request", ""
+        )
     }
 
 
-# --------------------------------------------------
-# PAYMENT CONTEXT
-# --------------------------------------------------
+# ============================================================
+# AI MESSAGE BUILDERS
+# ============================================================
 
-def get_payment_context(
-    session_id: str,
-    interpretation: dict
+def build_understanding_messages(
+    message,
+    chat_history=None
 ):
-    session = get_session(session_id)
 
-    today_payments = session["transactions"]
+    messages = [
+        {
+            "role": "system",
+            "content": UNDERSTANDING_PROMPT
+        }
+    ]
 
-    date_range = interpretation.get(
-        "date_range",
-        "none"
-    )
+    if chat_history:
 
-    if date_range == "today":
-        selected = list(today_payments)
+        for item in chat_history[-6:]:
 
-    elif date_range in ("yesterday", "previous"):
-        selected = list(PREVIOUS_PAYMENTS)
+            if item.get("role") in ["user", "assistant"]:
 
-    elif date_range == "all":
-        selected = (
-            list(today_payments) +
-            list(PREVIOUS_PAYMENTS)
+                messages.append({
+                    "role": item["role"],
+                    "content": item.get("content", "")
+                })
+
+    messages.append({
+        "role": "user",
+        "content": message
+    })
+
+    return messages
+
+
+def build_response_messages(
+    message,
+    interpretation,
+    payment_context,
+    chat_history=None
+):
+
+    messages = [
+        {
+            "role": "system",
+            "content": RESPONSE_PROMPT
+        }
+    ]
+
+    if chat_history:
+
+        for item in chat_history[-MAX_CHAT_HISTORY:]:
+
+            if item.get("role") in ["user", "assistant"]:
+
+                messages.append({
+                    "role": item["role"],
+                    "content": item.get("content", "")
+                })
+
+    context = {
+        "understood_request": interpretation,
+        "payment_information": payment_context,
+        "important_instruction": (
+            "Use the supplied information accurately. "
+            "Do not invent missing payment records."
         )
-
-    else:
-        selected = (
-            list(today_payments) +
-            list(PREVIOUS_PAYMENTS)
-        )
-
-    person_name = (
-        interpretation.get("person_name") or ""
-    ).strip().lower()
-
-    payment_app = (
-        interpretation.get("payment_app") or ""
-    ).strip().lower()
-
-    if person_name:
-        selected = [
-            item for item in selected
-            if person_name in item.get("name", "").lower()
-        ]
-
-    if payment_app:
-        selected = [
-            item for item in selected
-            if payment_app in item.get("app", "").lower()
-        ]
-
-    return {
-        "today": today_payments,
-        "previous_day": PREVIOUS_PAYMENTS,
-        "matching_records": selected
     }
 
+    messages.append({
+        "role": "user",
+        "content": (
+            "Context for your answer:\n"
+            + json.dumps(context, ensure_ascii=False)
+            + "\n\nUser's latest message:\n"
+            + message
+        )
+    })
 
-# --------------------------------------------------
+    return messages
+
+
+def build_statement_messages(
+    message,
+    statement_text,
+    history=None
+):
+
+    messages = [
+        {
+            "role": "system",
+            "content": STATEMENT_PROMPT
+        }
+    ]
+
+    if history:
+
+        for item in history[-MAX_CHAT_HISTORY:]:
+
+            if item.get("role") in ["user", "assistant"]:
+
+                messages.append({
+                    "role": item["role"],
+                    "content": item.get("content", "")
+                })
+
+    messages.append({
+        "role": "user",
+        "content": (
+            "Uploaded bank statement information:\n"
+            + statement_text
+            + "\n\nUser's question:\n"
+            + message
+        )
+    })
+
+    return messages
+
+
+# ============================================================
+# STATEMENT STORAGE
+# ============================================================
+
+def get_statement(session_id):
+
+    session_id = clean_session_id(session_id)
+
+    return STATEMENTS.get(session_id)
+
+
+def get_statement_history(session_id):
+
+    session_id = clean_session_id(session_id)
+
+    if session_id not in STATEMENT_HISTORY:
+        STATEMENT_HISTORY[session_id] = []
+
+    return STATEMENT_HISTORY[session_id]
+
+
+# ============================================================
 # BASIC ENDPOINTS
-# --------------------------------------------------
+# ============================================================
 
 @app.get("/")
 async def root():
+
     return {
-        "app": "Qunine",
+        "name": "Qunine API",
         "status": "online",
-        "version": "demo"
+        "version": "2.0.0"
     }
 
 
 @app.get("/api/health")
 async def health():
+
     return {
         "status": "online",
-        "app": "Qunine"
+        "model": GROQ_MODEL,
+        "apis": AI_DIAGNOSTICS,
+        "roles": ROLE_DIAGNOSTICS
+    }
+
+
+@app.get("/api/health/history")
+async def health_history():
+
+    return {
+        "history": DIAGNOSTIC_HISTORY,
+        "roles": ROLE_DIAGNOSTICS
+    }
+
+
+@app.get("/api/health/check")
+async def health_check():
+
+    test_messages = [
+        {
+            "role": "user",
+            "content": "Reply with the word working."
+        }
+    ]
+
+    results = {}
+
+    for api_name in ["api_1", "api_2", "api_3"]:
+
+        if not API_KEYS.get(api_name):
+
+            record_diagnostic(
+                api_name,
+                "not_configured",
+                None
+            )
+
+            results[api_name] = {
+                "status": "not_configured"
+            }
+
+            continue
+
+        try:
+
+            await groq_request(
+                api_name,
+                test_messages,
+                temperature=0,
+                max_tokens=20
+            )
+
+            results[api_name] = {
+                "status": "working"
+            }
+
+        except GroqServiceError as exc:
+
+            results[api_name] = {
+                "status": "failed",
+                "error": exc.to_dict()
+            }
+
+        except Exception as exc:
+
+            results[api_name] = {
+                "status": "failed",
+                "error": str(exc)[:300]
+            }
+
+    working = [
+        name for name, result in results.items()
+        if result.get("status") == "working"
+    ]
+
+    return {
+        "model": GROQ_MODEL,
+        "results": results,
+        "working_apis": working,
+        "working_count": len(working)
     }
 
 
 @app.get("/api/welcome")
 async def welcome():
+
     return {
         "message": (
-            "Welcome to Qunine. I am here to help you "
-            "understand your payments and make everyday "
-            "digital payment tasks easier."
+            "Welcome to Qunine. "
+            "Your voice-first digital payment assistant."
         )
     }
 
 
-# --------------------------------------------------
-# ONE-TIME STARTUP DEMO NOTIFICATION
-# --------------------------------------------------
+# ============================================================
+# DEMO NOTIFICATION ENDPOINT
+# ONE RANDOM DEMO NOTIFICATION PER SESSION
+# ============================================================
 
 @app.get("/api/demo/notifications")
-async def get_demo_notification(session_id: str):
-    session = get_session(session_id)
+async def demo_notifications(
+    session_id: str = "default"
+):
 
-    async with SESSION_LOCKS[session_id]:
+    session_id = clean_session_id(session_id)
+
+    lock = get_session_lock(session_id)
+
+    async with lock:
+
+        session = get_session(session_id)
 
         if session["notification_sent"]:
+
             return {
                 "notification": None,
-                "message": (
-                    "The startup demonstration notification "
-                    "was already sent."
-                )
+                "message": "Demo notification already sent."
             }
 
-        sample = random.choice(
+        selected = random.choice(
             DEMO_NOTIFICATION_OPTIONS
         )
 
-        now = datetime.now()
-
-        notification = {
-            "id": "demo_" + str(uuid.uuid4()),
-            "name": sample["name"],
-            "amount": sample["amount"],
-            "app": sample["app"],
-            "time": now.strftime("%I:%M %p"),
-            "date": now.strftime("%d %b %Y"),
-            "type": "simulated_demo",
-            "status": "SIMULATED DEMO",
-            "message": (
-                f"Simulated payment received from "
-                f"{sample['name']}"
-            )
+        transaction = {
+            "id": str(uuid.uuid4()),
+            "name": selected["name"],
+            "amount": selected["amount"],
+            "app": selected["app"],
+            "time": current_time().strftime("%I:%M %p"),
+            "date": current_day_string(),
+            "status": "received",
+            "type": "demo"
         }
 
+        session["transactions"].append(transaction)
         session["notification_sent"] = True
 
-        session["transactions"].append(
-            notification
-        )
-
         return {
-            "notification": notification
+            "notification": transaction,
+            "message": "Demo notification received."
         }
 
 
-# --------------------------------------------------
-# TRANSACTIONS
-# --------------------------------------------------
+# ============================================================
+# TRANSACTION ENDPOINT
+# ============================================================
 
 @app.get("/api/transactions")
-async def transactions(session_id: str):
+async def transactions(
+    session_id: str = "default"
+):
+
     session = get_session(session_id)
 
-    all_transactions = (
-        list(session["transactions"]) +
-        list(PREVIOUS_PAYMENTS)
-    )
-
     return {
-        "transactions": all_transactions,
-        "total": len(all_transactions),
-        "demo": True
+        "today": session.get("transactions", []),
+        "previous_day": PREVIOUS_PAYMENTS
     }
 
 
 @app.get("/api/payments")
-async def payments(session_id: str = "default"):
-    session = get_session(session_id)
+async def payments(
+    session_id: str = "default"
+):
 
     return {
-        "today": session["transactions"],
-        "previous_day": PREVIOUS_PAYMENTS,
-        "demo": True
+        "today": get_session(session_id).get(
+            "transactions", []
+        ),
+        "previous_day": PREVIOUS_PAYMENTS
     }
 
 
-# --------------------------------------------------
-# CHAT REQUEST MODEL
-# --------------------------------------------------
+# ============================================================
+# MAIN CHAT ENDPOINT
+# ============================================================
 
 class ChatRequest(BaseModel):
+
     message: str
-    session_id: str = "default"
+    session_id: Optional[str] = "default"
 
-
-# --------------------------------------------------
-# CHAT ROUTING
-# --------------------------------------------------
 
 @app.post("/api/chat")
 async def chat(request: ChatRequest):
 
-    message = request.message.strip()
+    message = (request.message or "").strip()
 
     if not message:
         raise HTTPException(
@@ -941,271 +1321,343 @@ async def chat(request: ChatRequest):
             detail="Message cannot be empty."
         )
 
-    session_id = request.session_id or "default"
-
-    get_session(session_id)
-
-    # ----------------------------------------------
-    # GROQ 1: UNDERSTANDS THE USER'S MESSAGE
-    # ----------------------------------------------
-
-    understanding_result = await groq_request(
-        GROQ_API_KEY_1,
-        [
-            {
-                "role": "system",
-                "content": UNDERSTANDING_PROMPT
-            },
-            {
-                "role": "user",
-                "content": message
-            }
-        ],
-        temperature=0.1
-    )
-
-    interpretation = extract_json(
-        understanding_result
-    )
-
-    # ----------------------------------------------
-    # GROQ 3: HANDLES STATEMENT QUESTIONS
-    # ----------------------------------------------
-
-    if interpretation.get("route") == "statement":
-
-        statement_text = STATEMENTS.get(
-            session_id
+    if len(message) > 12000:
+        raise HTTPException(
+            status_code=400,
+            detail="Message is too long."
         )
+
+    session_id = clean_session_id(
+        request.session_id
+    )
+
+    session = get_session(session_id)
+
+    # --------------------------------------------------------
+    # STEP 1: UNDERSTAND THE USER
+    # API 1 FIRST, API 2 AND 3 AS FALLBACK
+    # --------------------------------------------------------
+
+    understanding_messages = build_understanding_messages(
+        message,
+        session.get("chat_history", [])
+    )
+
+    understanding_raw = await call_ai_with_fallback(
+        role="understanding",
+        messages=understanding_messages,
+        preferred_order=[
+            "api_1",
+            "api_2",
+            "api_3"
+        ],
+        temperature=0,
+        max_tokens=500
+    )
+
+    interpretation = safe_interpretation(
+        understanding_raw
+    )
+
+    # --------------------------------------------------------
+    # STEP 2: ROUTE TO STATEMENT OR NORMAL CHAT
+    # --------------------------------------------------------
+
+    if interpretation["route"] == "statement":
+
+        statement_text = get_statement(session_id)
 
         if not statement_text:
 
-            answer = await groq_request(
-                GROQ_API_KEY_3,
-                [
-                    {
-                        "role": "system",
-                        "content": STATEMENT_PROMPT
-                    },
-                    {
-                        "role": "user",
-                        "content": (
-                            "The user has not uploaded a "
-                            "bank statement yet.\n\n"
-                            "Explain that they can upload "
-                            "a PDF statement to ask questions "
-                            "about it.\n\n"
-                            f"User message: {message}"
-                        )
-                    }
-                ],
-                temperature=0.3
+            reply = (
+                "I cannot find an uploaded bank statement "
+                "for this conversation. Please upload your "
+                "PDF bank statement first."
             )
 
             return {
-                "reply": answer,
+                "reply": reply,
                 "route": "statement",
-                "interpretation": interpretation
+                "statement_available": False
             }
 
-        history = STATEMENT_HISTORY.setdefault(
-            session_id,
-            []
+        statement_history = get_statement_history(
+            session_id
         )
 
-        statement_messages = [
-            {
-                "role": "system",
-                "content": STATEMENT_PROMPT
-            },
-            {
-                "role": "user",
-                "content": (
-                    "Uploaded statement text:\n\n"
-                    + statement_text[:50000]
-                )
-            }
-        ]
-
-        statement_messages.extend(
-            history[-8:]
+        statement_messages = build_statement_messages(
+            message,
+            statement_text,
+            statement_history
         )
 
-        statement_messages.append({
+        # API 3 first, with the other configured keys
+        # available as failover.
+
+        reply = await call_ai_with_fallback(
+            role="statement_response",
+            messages=statement_messages,
+            preferred_order=[
+                "api_3",
+                "api_2",
+                "api_1"
+            ],
+            temperature=0.2,
+            max_tokens=1500
+        )
+
+        statement_history.append({
             "role": "user",
             "content": message
         })
 
-        answer = await groq_request(
-            GROQ_API_KEY_3,
-            statement_messages,
-            temperature=0.2
-        )
+        statement_history.append({
+            "role": "assistant",
+            "content": reply
+        })
 
-        history.extend([
-            {
-                "role": "user",
-                "content": message
-            },
-            {
-                "role": "assistant",
-                "content": answer
-            }
-        ])
+        if len(statement_history) > MAX_CHAT_HISTORY * 2:
+            del statement_history[:-MAX_CHAT_HISTORY * 2]
 
         return {
-            "reply": answer,
+            "reply": reply,
             "route": "statement",
-            "interpretation": interpretation
+            "statement_available": True,
+            "used_api": ROLE_DIAGNOSTICS[
+                "statement_response"
+            ]["used_api"]
         }
 
-    # ----------------------------------------------
-    # PYTHON: PREPARES PAYMENT INFORMATION
-    # ----------------------------------------------
+    # --------------------------------------------------------
+    # STEP 3: PREPARE PAYMENT CONTEXT
+    # --------------------------------------------------------
 
-    payment_data = {}
-
-    if interpretation.get("needs_payment_data"):
-
-        payment_data = get_payment_context(
-            session_id,
-            interpretation
-        )
-
-    response_context = {
-        "user_message": message,
-        "understanding": interpretation,
-        "payment_information": payment_data
-    }
-
-    # ----------------------------------------------
-    # GROQ 2: GENERATES THE FINAL RESPONSE
-    # ----------------------------------------------
-
-    answer = await groq_request(
-        GROQ_API_KEY_2,
-        [
-            {
-                "role": "system",
-                "content": RESPONSE_PROMPT
-            },
-            {
-                "role": "user",
-                "content": json.dumps(
-                    response_context,
-                    ensure_ascii=False
-                )
-            }
-        ],
-        temperature=0.5
+    payment_context = payment_context_for_ai(
+        session_id,
+        interpretation
     )
 
+    # --------------------------------------------------------
+    # STEP 4: GENERATE NORMAL RESPONSE
+    # API 2 FIRST, API 3 AND 1 AS FALLBACK
+    # --------------------------------------------------------
+
+    response_messages = build_response_messages(
+        message,
+        interpretation,
+        payment_context,
+        session.get("chat_history", [])
+    )
+
+    reply = await call_ai_with_fallback(
+        role="normal_response",
+        messages=response_messages,
+        preferred_order=[
+            "api_2",
+            "api_3",
+            "api_1"
+        ],
+        temperature=0.4,
+        max_tokens=1200
+    )
+
+    # --------------------------------------------------------
+    # STEP 5: SAVE CONVERSATION
+    # --------------------------------------------------------
+
+    session["chat_history"].append({
+        "role": "user",
+        "content": message
+    })
+
+    session["chat_history"].append({
+        "role": "assistant",
+        "content": reply
+    })
+
+    if len(session["chat_history"]) > MAX_CHAT_HISTORY * 2:
+
+        session["chat_history"] = session[
+            "chat_history"
+        ][-MAX_CHAT_HISTORY * 2:]
+
     return {
-        "reply": answer,
+        "reply": reply,
         "route": "normal",
-        "interpretation": interpretation
+        "interpretation": interpretation,
+        "used_api": ROLE_DIAGNOSTICS[
+            "normal_response"
+        ]["used_api"]
     }
 
 
-# --------------------------------------------------
-# PDF BANK STATEMENT ANALYSER
-# --------------------------------------------------
+# ============================================================
+# PDF STATEMENT ANALYSIS
+# ============================================================
 
 @app.post("/api/analyze-statement")
 async def analyze_statement(
     file: UploadFile = File(...),
-    session_id: str = Form(...)
+    session_id: str = Form("default")
 ):
 
-    if (
-        not file.filename
-        or not file.filename.lower().endswith(".pdf")
-    ):
+    session_id = clean_session_id(session_id)
+
+    if not file.filename:
         raise HTTPException(
             status_code=400,
-            detail="Please upload a PDF file."
+            detail="No filename provided."
         )
 
-    pdf_bytes = await file.read()
-
-    if len(pdf_bytes) > 10 * 1024 * 1024:
+    if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(
             status_code=400,
-            detail="The PDF must be smaller than 10 MB."
+            detail="Only PDF files are supported."
         )
+
+    file_bytes = await file.read()
+
+    if not file_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail="The uploaded file is empty."
+        )
+
+    if len(file_bytes) > MAX_PDF_SIZE:
+        raise HTTPException(
+            status_code=413,
+            detail="PDF file exceeds the 10 MB limit."
+        )
+
+    # --------------------------------------------------------
+    # EXTRACT PDF TEXT
+    # --------------------------------------------------------
 
     try:
 
-        reader = PdfReader(
-            BytesIO(pdf_bytes)
-        )
+        pdf = PdfReader(BytesIO(file_bytes))
 
-        extracted_text = "\n".join(
-            page.extract_text() or ""
-            for page in reader.pages
+        extracted_pages = []
+
+        for page in pdf.pages:
+
+            page_text = page.extract_text() or ""
+
+            if page_text.strip():
+                extracted_pages.append(page_text)
+
+        statement_text = "\n".join(
+            extracted_pages
         ).strip()
 
-    except Exception:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Could not read this PDF file."
-        )
-
-    if not extracted_text:
+    except Exception as exc:
 
         raise HTTPException(
             status_code=400,
             detail=(
-                "No selectable text was found in this PDF. "
-                "Scanned image-only PDFs are not supported yet."
+                "Could not read the PDF statement. "
+                + str(exc)[:200]
             )
         )
 
-    extracted_text = extracted_text[:50000]
+    if not statement_text:
 
-    STATEMENTS[session_id] = extracted_text
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No readable text was found in this PDF. "
+                "Scanned image-only PDFs are not supported."
+            )
+        )
 
+    statement_text = statement_text[
+        :MAX_STATEMENT_TEXT
+    ]
+
+    # --------------------------------------------------------
+    # STORE STATEMENT FOR THIS SESSION
+    # --------------------------------------------------------
+
+    STATEMENTS[session_id] = statement_text
     STATEMENT_HISTORY[session_id] = []
 
-    # ----------------------------------------------
-    # GROQ 3: ANALYSES THE UPLOADED STATEMENT
-    # ----------------------------------------------
+    # --------------------------------------------------------
+    # ASK STATEMENT AI FOR A SHORT SUMMARY
+    # API 3 FIRST, API 2 AND 1 AS FALLBACK
+    # --------------------------------------------------------
 
-    summary = await groq_request(
-        GROQ_API_KEY_3,
-        [
-            {
-                "role": "system",
-                "content": STATEMENT_PROMPT
-            },
-            {
-                "role": "user",
-                "content": (
-                    "Analyse this uploaded bank statement. "
-                    "Give a short, clear and understandable "
-                    "summary for someone who may not be "
-                    "familiar with banking terminology.\n\n"
-                    "Mention total credits and debits only "
-                    "if the statement provides enough "
-                    "information.\n\n"
-                    + extracted_text
-                )
-            }
+    summary_messages = [
+        {
+            "role": "system",
+            "content": STATEMENT_PROMPT
+        },
+        {
+            "role": "user",
+            "content": (
+                "A bank statement has been uploaded. "
+                "Give a short, simple spoken summary of "
+                "the available statement information. "
+                "Mention important totals only when they "
+                "can be calculated reliably. Do not invent "
+                "missing information.\n\n"
+                + statement_text
+            )
+        }
+    ]
+
+    summary = await call_ai_with_fallback(
+        role="statement_response",
+        messages=summary_messages,
+        preferred_order=[
+            "api_3",
+            "api_2",
+            "api_1"
         ],
-        temperature=0.1
+        temperature=0.2,
+        max_tokens=1200
     )
 
-    STATEMENT_HISTORY[session_id].append({
+    history = get_statement_history(session_id)
+
+    history.append({
+        "role": "user",
+        "content": "Please summarise my uploaded statement."
+    })
+
+    history.append({
         "role": "assistant",
         "content": summary
     })
 
     return {
         "success": True,
-        "reply": summary,
         "filename": file.filename,
-        "message": (
-            "Statement processed for this session."
-        )
+        "pages": len(pdf.pages),
+        "reply": summary,
+        "statement_available": True,
+        "used_api": ROLE_DIAGNOSTICS[
+            "statement_response"
+        ]["used_api"]
+    }
+
+
+# ============================================================
+# OPTIONAL SESSION RESET
+# ============================================================
+
+@app.post("/api/session/reset")
+async def reset_session(
+    session_id: str = "default"
+):
+
+    session_id = clean_session_id(session_id)
+
+    SESSIONS.pop(session_id, None)
+    STATEMENTS.pop(session_id, None)
+    STATEMENT_HISTORY.pop(session_id, None)
+    SESSION_LOCKS.pop(session_id, None)
+
+    return {
+        "success": True,
+        "message": "Session data reset."
     }
