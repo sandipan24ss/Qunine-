@@ -624,7 +624,12 @@ Answer general questions normally.
 
 PAYMENT SAFETY:
 Use only payment information supplied by the backend.
-Distinguish today's records from previous records.
+For questions about payments received today, always check
+"today_payment_data" in the backend context.
+If it contains one or more records, report the matching recorded
+payment details. Do not say that no payment was received today
+when a matching record is present.
+If records_found is zero, say that no payment is recorded today.
 Never invent a payment, sender, amount, time, or status.
 A notification or screenshot alone is not final proof that money
 reached the recipient.
@@ -721,24 +726,7 @@ def current_day_string():
     return current_time().strftime("%Y-%m-%d")
 
 
-PREVIOUS_PAYMENTS = [
-    {
-        "name": "Sandipan Roy",
-        "amount": 1085,
-        "app": "Google Pay",
-        "time": "10:54 PM",
-        "date": previous_day_string(),
-        "status": "received"
-    },
-    {
-        "name": "Soumita Roy",
-        "amount": 1095,
-        "app": "PhonePe",
-        "time": "11:11 PM",
-        "date": previous_day_string(),
-        "status": "received"
-    }
-]
+PREVIOUS_PAYMENTS = []
 
 
 DEMO_NOTIFICATION_OPTIONS = [
@@ -830,12 +818,9 @@ def get_payment_context(
     session = get_session(session_id)
 
     today = current_day_string()
-    yesterday = previous_day_string()
 
-    all_payments = (
-        session.get("transactions", [])
-        + PREVIOUS_PAYMENTS
-    )
+    # Only use transactions actually recorded in this session.
+    all_payments = session.get("transactions", [])
 
     selected = []
 
@@ -848,8 +833,8 @@ def get_payment_context(
                 continue
 
         elif date_range in ["yesterday", "previous"]:
-            if payment_date != yesterday:
-                continue
+            # No previous-day demo payments are stored.
+            continue
 
         if person_name:
 
@@ -879,21 +864,25 @@ def payment_context_for_ai(
     interpretation
 ):
 
-    if not interpretation.get("needs_payment_data"):
-        return {
-            "payment_records_requested": False
-        }
+    # Always provide today's real session records to the response AI.
+    # This prevents an incorrect date/intent interpretation from hiding
+    # a demo payment that the backend has already recorded.
+    today_payment_data = get_payment_context(
+        session_id=session_id,
+        date_range="today"
+    )
 
     return {
-        "payment_records_requested": True,
-        "payment_data": get_payment_context(
-            session_id=session_id,
-            person_name=interpretation.get("person_name"),
-            payment_app=interpretation.get("payment_app"),
-            date_range=interpretation.get(
-                "date_range",
-                "today"
-            )
+        "payment_records_requested": bool(
+            interpretation.get("needs_payment_data")
+        ),
+        "today_payment_data": today_payment_data,
+        "payment_data_instruction": (
+            "For questions about payments received today, use "
+            "today_payment_data as the authoritative session record. "
+            "If records_found is zero, say no payment is recorded today. "
+            "If a record exists, report its actual details. Do not "
+            "claim no payment was received when a matching record exists."
         )
     }
 
