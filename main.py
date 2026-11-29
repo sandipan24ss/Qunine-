@@ -33,11 +33,25 @@ GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 QWEN_VISION_MODEL = "qwen/qwen3.8-27b"
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
-# Public Firebase web API key; it is not a service-account secret.
-FIREBASE_API_KEY = os.getenv("FIREBASE_API_KEY", "").strip()
+# Firebase web-app configuration.
+# The Firebase web API key is a public client identifier, not a service-account
+# secret. Environment variables can still override the values when deployed.
+FIREBASE_CONFIG = {
+    "apiKey": "AIzaSyBcLX7dcMjK3CWrmWydS0KBMurNArcAK6g",
+    "authDomain": "ai-atricle-hackathon-project.firebaseapp.com",
+    "databaseURL": "https://ai-atricle-hackathon-project-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "projectId": "ai-atricle-hackathon-project",
+    "storageBucket": "ai-atricle-hackathon-project.firebasestorage.app",
+    "messagingSenderId": "428626180691",
+    "appId": "1:428626180691:web:f5cc880da51882bb4464a6",
+    "measurementId": "G-CEM4SLJDZ9"
+}
+
+FIREBASE_API_KEY = os.getenv(
+    "FIREBASE_API_KEY", FIREBASE_CONFIG["apiKey"]
+).strip()
 FIREBASE_DATABASE_URL = os.getenv(
-    "FIREBASE_DATABASE_URL",
-    "https://ai-atricle-hackathon-project-default-rtdb.asia-southeast1.firebasedatabase.app"
+    "FIREBASE_DATABASE_URL", FIREBASE_CONFIG["databaseURL"]
 ).strip().rstrip("/")
 FIREBASE_AUTH_LOOKUP_URL = (
     "https://identitytoolkit.googleapis.com/v1/accounts:lookup"
